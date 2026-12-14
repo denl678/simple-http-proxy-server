@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2
 
-.PHONY: all test clean
+.PHONY: all test testE clean
 
 all: proxy
 
@@ -10,6 +10,9 @@ proxy: proxy.c
 
 test: proxy
 	PROXY_BIN="$(CURDIR)/proxy" python3 -m unittest discover -s tests -v
+
+testE: proxy
+	PROXY_BIN="$(CURDIR)/proxy" python3 -m unittest -v tests/test_proxy_extra.py
 
 clean:
 	rm -f proxy

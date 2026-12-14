@@ -1,2 +1,1 @@
-www/blob.bin
-*.pcap
+__pycache__/
