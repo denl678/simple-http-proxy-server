@@ -16,3 +16,4 @@ testE: proxy
 
 clean:
 	rm -f proxy
+	rm -f proxy-test.pcap
