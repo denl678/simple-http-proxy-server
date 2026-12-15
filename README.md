@@ -8,11 +8,13 @@ On WSL Ubuntu 24.04:
 
 ```sh
 sudo apt update
-sudo apt install build-essential python3 tcpdump
+sudo apt install build-essential python3 tcpdump netcat-openbsd
 make
 make test
 ./proxy 8080
 ```
+
+Makefile targets: `make` (build), `make test` (full automated suite, including three concurrent clients), `make testE` (extra tests only), `make proxytest` (`./proxy 8080` plus a tcpdump capture that starts as soon as the proxy subprocess begins; see *tcpdump experiment*), `make inspect` (readable dump of `proxy-test.pcap`), `make clean`.
 
 By default the listener is bound only to `127.0.0.1`. To test from another computer or VM on a trusted lab network, explicitly bind an appropriate interface, for example:
 
@@ -35,53 +37,81 @@ Do not expose this educational proxy to an untrusted network. It does not authen
 
 ## Manual tests
 
-Start a controlled origin in one terminal:
+The `www/` directory is already prepared with `index.html`, `blob.bin` (a 50,000-byte random binary) and `image.png`. Start a controlled origin in one terminal:
 
 ```sh
-mkdir -p www
-printf '<h1>Proxy test</h1>\n' > www/index.html
 python3 -m http.server 8000 --bind 127.0.0.1 --directory www
 ```
 
-Start the proxy in another terminal, then request the page and a binary asset:
+Tip: to watch the tcpdump capture live, right after you send a request to the proxy open `sudo tcpdump -i any -nn -tttt -S 'tcp port 8080 or tcp port 8000'` from another terminal — packets appear as they are sent instead of only after the capture file is closed. Alternatively use `make proxytest` (see below), which starts `./proxy` and tcpdump together.
+
+Start the proxy in another terminal (`make proxytest` also works — it launches `./proxy 8080` and starts `sudo tcpdump -i any -nn -s0 -w proxy-test.pcap 'tcp port 8080 or tcp port 8000'` as soon as the proxy subprocess begins), then request the page, the binary blob, and the image:
 
 ```sh
 ./proxy 8080
 curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/index.html
-curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/favicon.ico -o /tmp/favicon.ico
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/blob.bin -o /tmp/blob.bin && cmp www/blob.bin /tmp/blob.bin && echo BINARY-OK
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/image.png -o /tmp/image.png && cmp www/image.png /tmp/image.png && file /tmp/image.png && echo IMAGE-OK
 ```
 
-The second request returns 404 unless the asset exists; put a local image in `www/` and request its actual path to verify binary transfer. For an unreachable-target check, request a closed local port:
+Expected: 200 responses whose bodies match `www/` byte-for-byte (`cmp` prints nothing and the `*-OK` markers appear); `file` should still identify `/tmp/image.png` as PNG image data.
+
+Bad-request scenarios (the proxy must reject these before contacting the origin):
+
+```sh
+# Method not supported -> 501 Not Implemented
+curl --noproxy "" -v -x http://127.0.0.1:8080 -X POST http://127.0.0.1:8000/index.html
+
+# CONNECT (used for HTTPS tunneling) -> 501 Not Implemented
+printf 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n' | nc 127.0.0.1 8080   # curl cannot send CONNECT; use nc
+openssl s_client -connect 127.0.0.1:8080 </dev/null   # HTTPS via this proxy fails: CONNECT is rejected
+
+# Relative-form target (not absolute-form) -> 400 Bad Request
+printf 'GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n\r\n' | nc 127.0.0.1 8080
+
+# Malformed request line / wrong version token -> 400 Bad Request
+printf 'GET http://127.0.0.1:8000/index.html FTP/1.0\r\n\r\n' | nc 127.0.0.1 8080
+printf 'GARBAGE\r\n\r\n' | nc 127.0.0.1 8080
+```
+
+For an unreachable-target check, request a closed local port:
 
 ```sh
 curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8999/
 ```
 
-Expected outcomes: successful requests relay the origin status and body; a refused origin connection produces 502; a slow origin that sends no response within the timeout produces 504. `make test` automates normal HTML/binary transfers, hop-by-hop header removal, malformed and unsupported requests, unreachable targets, a delayed origin, and three concurrent clients.
+Expected outcomes: successful requests relay the origin status and body; a refused origin connection produces 502; a slow origin that sends no response within the timeout produces 504; unsupported methods (POST/CONNECT, hence HTTPS) produce 501; relative-form targets and bad request lines/versions produce 400. `make test` automates normal HTML/binary transfers, hop-by-hop header removal, malformed and unsupported requests, unreachable targets, a delayed origin, and three concurrent clients.
 
 ## tcpdump experiment
 
-Install tcpdump if needed, identify interfaces with `ip -br address`, and capture the local test ports (use `-i any` in WSL; local connections may appear on loopback):
+Install tcpdump if needed and identify interfaces with `ip -br address` (use `-i any` in WSL; local connections may appear on loopback). The simplest way is the Makefile target, which starts `./proxy 8080` and begins the capture as soon as the proxy subprocess is up:
 
 ```sh
-sudo tcpdump -i any -nn -s 0 -w proxy-test.pcap 'tcp port 8080 or tcp port 8000'
+make proxytest
+# equivalent to, run automatically after ./proxy starts:
+# sudo tcpdump -i any -nn -s0 -w proxy-test.pcap 'tcp port 8080 or tcp port 8000'
 ```
 
-Run one direct request and one proxied request while capturing:
+In another terminal (with the origin from *Manual tests* running), send proxied requests while capturing — an HTML page, a binary blob, an image, and the bad-request scenarios:
 
 ```sh
-curl --noproxy "*" http://127.0.0.1:8000/index.html -o /dev/null
-curl --noproxy "" -x http://127.0.0.1:8080 http://127.0.0.1:8000/index.html -o /dev/null
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/index.html -o /dev/null
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/blob.bin -o /tmp/blob.bin && cmp www/blob.bin /tmp/blob.bin && echo BINARY-OK
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/image.png -o /tmp/image.png && cmp www/image.png /tmp/image.png && echo IMAGE-OK
+curl --noproxy "" -s -o /dev/null -w '%{http_code}\n' --max-time 5 -x http://127.0.0.1:8080 -X POST http://127.0.0.1:8000/index.html   # expect 501
+printf 'GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n\r\n' | nc 127.0.0.1 8080    # relative-form -> expect 400
+printf 'GET http://127.0.0.1:8000/index.html FTP/1.0\r\n\r\n' | nc 127.0.0.1 8080         # wrong version -> expect 400
 ```
 
-Stop tcpdump with Ctrl+C. Inspect the capture with:
+If you want to see packets immediately after each request instead of waiting for the file, open `sudo tcpdump -i any -nn -tttt -S 'tcp port 8080 or tcp port 8000'` in another terminal while the proxy is running.
+
+Stop the capture (and the proxy) with Ctrl+C. To see the log, inspect the capture with:
 
 ```sh
-tcpdump -nn -r proxy-test.pcap
-tcpdump -nn -A -r proxy-test.pcap 'tcp port 8080 or tcp port 8000'
+tcpdump -nn -tttt -S -r proxy-test.pcap
 ```
 
-Expected interpretation: direct access has one TCP connection between client and origin. Proxied access has two separate TCP connections: client-to-proxy and proxy-to-origin. The client sends an absolute-form request target to the proxy; the proxy sends origin-form to the origin. HTTP is unencrypted, so request headers and response content may be visible in the capture. Record the observed connection setup, request/response timing, and byte counts; do not treat capture-file packet sizes as application payload bytes without accounting for TCP/IP headers and retransmissions.
+Expected interpretation: every proxied request shows two separate TCP connections: client-to-proxy (:8080) and proxy-to-origin (:8000). The client sends an absolute-form request target to the proxy; the proxy sends origin-form to the origin. Rejected requests (501/400) show only the client-to-proxy connection — no second connection to the origin appears, confirming the proxy rejects them before forwarding. HTTP is unencrypted, so request headers and response content may be visible in the capture. Record the observed connection setup, request/response timing, and byte counts; do not treat capture-file packet sizes as application payload bytes without accounting for TCP/IP headers and retransmissions.
 
 ## Test evidence from this implementation session
 
