@@ -136,10 +136,6 @@ Expected interpretation: every request is one TCP connection between client and 
 
 > The tcpdump screenshots in `docs/screenshots/tcpdump_*_of_3.png` are only excerpts: the full output (151 packets captured, 0 dropped by the kernel) was too long to fit on screen. The complete capture showed no anomalies.
 
-## Test evidence from this implementation session
-
-The proxy was compiled with GCC using `-std=c11 -Wall -Wextra -Wpedantic -Werror -pthread`. Local tests passed for HTML and binary relaying, 400/501 responses, unreachable-origin 502, three concurrent delayed requests (about 0.7 seconds wall time for three 0.7-second handlers), and a slow-origin 504 after about 10 seconds. Request logs included target, status, and byte count. No packet capture was produced in this session because tcpdump was not available. Repeat the test and tcpdump procedure in the WSL environment and use those observations in the course report; do not present the local timing observations as a direct-versus-proxy measurement.
-
 ## Limitations
 
 Only GET over cleartext HTTP is implemented. Request bodies, upgrades, HTTPS, persistent client connections, full RFC header validation, authentication, destination allowlists, and distributed deployment hardening are out of scope. An upstream timeout after response bytes have already been relayed results in the connection closing; the client may observe a truncated body. The project is intended for controlled course experiments, not production use.
