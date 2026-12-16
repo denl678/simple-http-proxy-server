@@ -17,9 +17,6 @@ proxy: proxy.c
 test: proxy
 	PROXY_BIN="$(CURDIR)/proxy" python3 -m unittest discover -s tests -v
 
-testE: proxy
-	PROXY_BIN="$(CURDIR)/proxy" python3 -m unittest -v tests/test_proxy_extra.py
-
 bench: proxy
 	PROXY_BIN="$(CURDIR)/proxy" python3 tests/bench.py bench_results.json
 
