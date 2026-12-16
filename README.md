@@ -11,8 +11,16 @@ sudo apt update
 sudo apt install build-essential python3 tcpdump
 make
 make test
-./proxy 8080
 ```
+
+Two ways to start the proxy:
+
+```sh
+make run        # proxy on 127.0.0.1:8080 + packet capture (proxy-test.pcap), see "tcpdump experiment"
+./proxy 8080    # proxy only, no capture
+```
+
+`make run` first starts `sudo tcpdump -i any -nn -s0 -w proxy-test.pcap 'tcp port 8080 and host 127.0.0.1'` in the background (sudo asks for your password once) and then runs `./proxy 8080` in the foreground. Press Ctrl+C once: the proxy stops, tcpdump is closed cleanly and `proxy-test.pcap` is handed back to your user. `make run PORT=9090 BIND=0.0.0.0` changes the port / bind address (the capture filter follows `PORT`).
 
 By default the listener is bound only to `127.0.0.1`. To test from another computer or VM on a trusted lab network, explicitly bind an appropriate interface, for example:
 
@@ -35,53 +43,98 @@ Do not expose this educational proxy to an untrusted network. It does not authen
 
 ## Manual tests
 
-Start a controlled origin in one terminal:
+`www/` already contains the test files (`index.html`, `blob.bin`, `testImage.png`). Start a controlled origin in one terminal:
 
 ```sh
-mkdir -p www
-printf '<h1>Proxy test</h1>\n' > www/index.html
 python3 -m http.server 8000 --bind 127.0.0.1 --directory www
 ```
 
-Start the proxy in another terminal, then request the page and a binary asset:
+Start the proxy in another terminal (`make run`, or `./proxy 8080`) and send the requests below from a third terminal. Every request goes through the proxy (`-x http://127.0.0.1:8080`); `--noproxy ""` stops curl from bypassing it for localhost. Screenshots of every test are in `docs/screenshots/`, named after the HTTP status code they show.
+
+### 200 OK: HTML, binary and image transfer
 
 ```sh
-./proxy 8080
 curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/index.html
-curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/favicon.ico -o /tmp/favicon.ico
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/blob.bin
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8000/testImage.png
 ```
 
-The second request returns 404 unless the asset exists; put a local image in `www/` and request its actual path to verify binary transfer. For an unreachable-target check, request a closed local port:
+> **Note on the binary and image requests:** curl refuses to print binary data to the terminal. For `blob.bin` and `testImage.png` it shows `Warning: Binary output can mess up your terminal ...` followed by `client returned ERROR on write of ... bytes` and `closing connection`. This is curl protecting the terminal, **not a proxy error**: the proxy log still shows `status=200` with the full byte count (50203 and 113293 bytes, i.e. body plus response headers). To receive the data intact, save it and compare it with the source:
+>
+> ```sh
+> curl --noproxy "" -x http://127.0.0.1:8080 http://127.0.0.1:8000/blob.bin -o /tmp/blob.bin && cmp www/blob.bin /tmp/blob.bin
+> curl --noproxy "" -x http://127.0.0.1:8080 http://127.0.0.1:8000/testImage.png -o /tmp/testImage.png && cmp www/testImage.png /tmp/testImage.png
+> ```
+
+### 400 Bad Request: malformed requests
 
 ```sh
-curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8999/
+printf 'GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n\r\n' | nc 127.0.0.1 8080          # relative-form target
+printf 'GET http://127.0.0.1:8000/index.html FTP/1.0\r\n\r\n' | nc 127.0.0.1 8080                # wrong protocol version
+printf 'GARBAGE\r\n\r\n' | nc 127.0.0.1 8080                                                 # not an HTTP request line
 ```
 
-Expected outcomes: successful requests relay the origin status and body; a refused origin connection produces 502; a slow origin that sends no response within the timeout produces 504. `make test` automates normal HTML/binary transfers, hop-by-hop header removal, malformed and unsupported requests, unreachable targets, a delayed origin, and three concurrent clients.
+### 501 Not Implemented: unsupported method, CONNECT / HTTPS
+
+```sh
+curl --noproxy "" -v -x http://127.0.0.1:8080 -X POST http://127.0.0.1:8000/index.html
+printf 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n' | nc 127.0.0.1 8080
+```
+
+### 502 Bad Gateway: unreachable target
+
+Nothing listens on port 8777, so the proxy's connection attempt is refused:
+
+```sh
+curl --noproxy "" -v -x http://127.0.0.1:8080 http://127.0.0.1:8777/
+```
+
+### 504 Gateway Timeout: two different timeouts
+
+1. **Origin accepts the connection but never responds** (10-second I/O timeout). `nc` plays a silent origin on port 9001 for 12 seconds:
+
+   ```sh
+   (sleep 12 >/dev/null 2>&1 & exec nc -l 127.0.0.1 9001) & \
+   time curl --noproxy "" -s -o /dev/null -w 'code=%{http_code}\n' -x http://127.0.0.1:8080 http://127.0.0.1:9001/
+   ```
+
+2. **connect() timeout** (5 seconds). The address `10.255.255.1` is expected to silently drop the SYN, so the TCP handshake never completes (the result depends on your routing; on a host with no route to it you may get an immediate 502 instead):
+
+   ```sh
+   time curl --noproxy "" -s -o /dev/null -w 'code=%{http_code}\n' -x http://127.0.0.1:8080 http://10.255.255.1:9002/
+   ```
+
+Expected outcomes: successful requests relay the origin status and body; requests the proxy rejects (400, 501) get the error response immediately and **no connection to any origin is opened**; a refused origin connection produces 502; a silent origin produces 504 after about 10 s and a dropped SYN produces 504 after about 5 s. The proxy log (`target=... status=... bytes=...`) and the origin log must agree with this: after all the tests above, the origin on port 8000 has logged only the three successful `GET` requests (see `docs/screenshots/log_origin_port8000.png`); the 400, 501, 502 and 504 requests never reach it because the proxy filters or fails them itself. `make test` automates normal HTML/binary transfers, hop-by-hop header removal, malformed and unsupported requests, unreachable targets, a delayed origin, and three concurrent clients.
+
+### Direct-versus-proxy measurement (optional)
+
+`make bench` (or `PROXY_BIN=./proxy python3 tests/bench.py`) starts its own origin and proxy, fetches 20 B / 50 kB / 113 kB / 5 MiB objects directly and through the proxy, and measures 1 to 50 simultaneous clients. Results are written to `bench_results.json` (median and p95 latency, requests per second).
 
 ## tcpdump experiment
 
-Install tcpdump if needed, identify interfaces with `ip -br address`, and capture the local test ports (use `-i any` in WSL; local connections may appear on loopback):
+Install tcpdump if needed (`sudo apt install tcpdump`). `make run` starts the capture together with the proxy; it is equivalent to running
 
 ```sh
-sudo tcpdump -i any -nn -s 0 -w proxy-test.pcap 'tcp port 8080 or tcp port 8000'
+sudo tcpdump -i any -nn -s0 -w proxy-test.pcap 'tcp port 8080 and host 127.0.0.1'
 ```
 
-Run one direct request and one proxied request while capturing:
+(`-i any` because in WSL local connections may appear on loopback). The filter records the **client-to-proxy** connection on port 8080. Every request in the manual tests above is sent through the proxy; there is no direct (proxy-bypassing) request in this experiment.
+
+While the capture is running, send the requests from the manual tests (HTML, binary, image, and the error scenarios). Stop everything with Ctrl+C, then read the capture with:
 
 ```sh
-curl --noproxy "*" http://127.0.0.1:8000/index.html -o /dev/null
-curl --noproxy "" -x http://127.0.0.1:8080 http://127.0.0.1:8000/index.html -o /dev/null
+tcpdump -nn -tttt -S -r proxy-test.pcap
 ```
 
-Stop tcpdump with Ctrl+C. Inspect the capture with:
+To watch the packets live, right after you send a request to the proxy, open **another terminal** and run:
 
 ```sh
-tcpdump -nn -r proxy-test.pcap
-tcpdump -nn -A -r proxy-test.pcap 'tcp port 8080 or tcp port 8000'
+sudo tcpdump -i any -nn -tttt -S 'tcp port 8080 and host 127.0.0.1'
 ```
 
-Expected interpretation: direct access has one TCP connection between client and origin. Proxied access has two separate TCP connections: client-to-proxy and proxy-to-origin. The client sends an absolute-form request target to the proxy; the proxy sends origin-form to the origin. HTTP is unencrypted, so request headers and response content may be visible in the capture. Record the observed connection setup, request/response timing, and byte counts; do not treat capture-file packet sizes as application payload bytes without accounting for TCP/IP headers and retransmissions.
+Expected interpretation: every request is one TCP connection between client and proxy: three-way handshake (`S`, `S.`, `.`), a `P.` segment carrying `GET http://127.0.0.1:8000/...` (absolute-form target), a `P.` segment with the `HTTP/1.x <status>` line and then the body in 8192-byte segments for large files, and a clean `F.`/`F.`/`.` teardown with no `R` (reset) flags. Error responses (400, 501, 502, 504) are short `HTTP/1.1 <code> ...` segments of about 66-70 bytes; the 504 cases show the long gaps (about 10.2 s and 5.0 s) between request and response. HTTP is unencrypted, so request headers and response content are readable in the capture. Record the observed connection setup, request/response timing, and byte counts; do not treat capture-file packet sizes as application payload bytes without accounting for TCP/IP headers and retransmissions.
+
+> The tcpdump screenshots in `docs/screenshots/tcpdump_*_of_3.png` are only excerpts: the full output (151 packets captured, 0 dropped by the kernel) was too long to fit on screen. The complete capture showed no anomalies.
 
 ## Test evidence from this implementation session
 
