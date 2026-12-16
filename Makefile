@@ -7,7 +7,7 @@ BIND ?= 127.0.0.1
 PCAP ?= proxy-test.pcap
 CAPTURE_FILTER = tcp port $(PORT) and host 127.0.0.1
 
-.PHONY: all test testE bench run clean
+.PHONY: all test bench run clean
 
 all: proxy
 
