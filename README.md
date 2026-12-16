@@ -134,7 +134,7 @@ sudo tcpdump -i any -nn -tttt -S 'tcp port 8080 and host 127.0.0.1'
 
 Expected interpretation: every request is one TCP connection between client and proxy: three-way handshake (`S`, `S.`, `.`), a `P.` segment carrying `GET http://127.0.0.1:8000/...` (absolute-form target), a `P.` segment with the `HTTP/1.x <status>` line and then the body in 8192-byte segments for large files, and a clean `F.`/`F.`/`.` teardown with no `R` (reset) flags. Error responses (400, 501, 502, 504) are short `HTTP/1.1 <code> ...` segments of about 66-70 bytes; the 504 cases show the long gaps (about 10.2 s and 5.0 s) between request and response. HTTP is unencrypted, so request headers and response content are readable in the capture. Record the observed connection setup, request/response timing, and byte counts; do not treat capture-file packet sizes as application payload bytes without accounting for TCP/IP headers and retransmissions.
 
-> The tcpdump screenshots in `docs/screenshots/tcpdump_*_of_3.png` are only excerpts: the full output (151 packets captured, 0 dropped by the kernel) was too long to fit on screen. The complete capture showed no anomalies.
+> The tcpdump screenshots in `Test_Evidence.pdf` are only excerpts: the full output (151 packets captured, 0 dropped by the kernel) was too long to fit on screen. The complete capture showed no anomalies.
 
 ## Limitations
 
